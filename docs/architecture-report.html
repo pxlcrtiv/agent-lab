@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Architecture Report — /Users/admin/portfolio/repos/agent-lab</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+<style>mermaid{background:transparent;}</style>
+</head>
+<body class="bg-gray-950 text-gray-200 p-6 max-w-5xl mx-auto">
+<h1 class="text-2xl font-bold text-white mb-1">Architecture Report</h1>
+<p class="text-sm text-gray-500 mb-6">/Users/admin/portfolio/repos/agent-lab — scanned 2026-10-04T11:33:37.909498+00:00</p>
+
+<div class="grid grid-cols-3 gap-4 mb-8">
+  <div class="bg-gray-900 rounded-lg p-4 text-center">
+    <div class="text-3xl font-bold text-white">20</div>
+    <div class="text-xs text-gray-500 mt-1">Python files</div>
+  </div>
+  <div class="bg-gray-900 rounded-lg p-4 text-center">
+    <div class="text-3xl font-bold text-white">20</div>
+    <div class="text-xs text-gray-500 mt-1">Modules analyzed</div>
+  </div>
+  <div class="bg-gray-900 rounded-lg p-4 text-center">
+    <div class="text-3xl font-bold text-green-400">0</div>
+    <div class="text-xs text-gray-500 mt-1">Import cycles</div>
+  </div>
+</div>
+
+
+    <div class="bg-gray-900 border border-amber-500/30 rounded-lg p-4 mb-6">
+      <div class="text-sm text-amber-400 font-semibold mb-1">Top recommendation</div>
+      <code class="text-white">examples/release.py</code>
+      <p class="text-sm text-gray-400 mt-1">Shallow module: 5 exports, 61 lines</p>
+      <p class="text-xs text-gray-600 mt-2">Run the full <code>improve-codebase-architecture</code> skill on this repo to grill through the deepening.</p>
+    </div>
+
+        <h2 class="text-lg font-semibold text-white mt-8 mb-3">Shallow Modules</h2>
+        
+        <div class="bg-gray-900 rounded-lg p-4 mb-3">
+          <div class="flex justify-between items-start mb-3">
+            <code class="text-sm text-amber-400">examples/release.py</code>
+            <span class="inline-block px-2 py-0.5 rounded text-xs font-bold text-white bg-amber-500">Worth exploring</span>
+          </div>
+          <div class="grid grid-cols-2 gap-4 text-xs">
+            <div class="bg-gray-800 rounded p-3">
+              <div class="text-gray-500 mb-1">BEFORE — shallow</div>
+              <div class="text-gray-300">5 exports (validate_version, run_tests, create_tag, revert_tag)<br>61 lines, 2 decisions</div>
+            </div>
+            <div class="bg-gray-800 rounded p-3">
+              <div class="text-gray-500 mb-1">AFTER — deepened</div>
+              <div class="text-gray-300">Hide internals behind a seam<br>Reduce public surface by half</div>
+            </div>
+          </div>
+          <p class="text-xs text-gray-600 mt-2">Leverage: callers depend on fewer names. Locality: logic moves behind the interface.</p>
+        </div>
+<h2 class="text-lg font-semibold text-white mt-8 mb-3">High Coupling</h2>
+        <div class="bg-gray-900 rounded-lg p-4 mb-3">
+          <code class="text-sm text-purple-400">tests/test_agent.py</code>
+          <p class="text-xs text-gray-500 mt-1">Imports 4 internal modules: agentlab, agentlab, agentlab, agentlab</p>
+        </div>
+        <div class="bg-gray-900 rounded-lg p-4 mb-3">
+          <code class="text-sm text-purple-400">agentlab/__init__.py</code>
+          <p class="text-xs text-gray-500 mt-1">Imports 5 internal modules: agent, llm, memory, tools, workflow</p>
+        </div>
+        <div class="bg-gray-900 rounded-lg p-4 mb-3">
+          <code class="text-sm text-purple-400">agentlab/cli.py</code>
+          <p class="text-xs text-gray-500 mt-1">Imports 5 internal modules: agent, builtin_tools, critic, llm, memory</p>
+        </div>
+        <div class="bg-gray-900 rounded-lg p-4 mb-3">
+          <code class="text-sm text-purple-400">agentlab/agent.py</code>
+          <p class="text-xs text-gray-500 mt-1">Imports 4 internal modules: re, llm, memory, tools</p>
+        </div>
+
+
+    <h2 class="text-lg font-semibold text-white mt-8 mb-3">Dependency Graph</h2>
+    <div class="bg-gray-900 rounded-lg p-4 mb-3">
+      <pre class="text-xs text-gray-400 overflow-x-auto">graph TD
+  demo_render_gif_py --> __future__
+  demo_render_gif_py --> argparse
+  demo_render_gif_py --> pathlib
+  demo_render_gif_py --> PIL
+  tests_test_agent_py --> __future__
+  tests_test_agent_py --> tempfile
+  tests_test_agent_py --> unittest
+  tests_test_agent_py --> pathlib
+  tests_test_agent_py --> agentlab
+  tests_test_critic_py --> unittest
+  tests_test_critic_py --> agentlab
+  tests_test_workflow_py --> __future__
+  tests_test_workflow_py --> tempfile
+  tests_test_workflow_py --> unittest
+  tests_test_workflow_py --> pathlib
+  tests_test_workflow_py --> agentlab
+  tests_test_workflow_py --> json
+  tests_test_memory_py --> __future__
+  tests_test_memory_py --> tempfile
+  tests_test_memory_py --> time
+  tests_test_memory_py --> unittest
+  tests_test_memory_py --> pathlib
+  tests_test_memory_py --> agentlab
+  tests_test_tools_py --> __future__
+  tests_test_tools_py --> unittest
+  tests_test_tools_py --> agentlab
+  tests_test_cli_py --> unittest
+  tests_test_cli_py --> agentlab
+  agentlab_memory_py --> __future__
+  agentlab_memory_py --> json
+  agentlab_memory_py --> re
+  agentlab_memory_py --> time
+  agentlab_memory_py --> pathlib
+  agentlab_memory_py --> typing
+  agentlab_memory_py --> collections
+  agentlab_tools_py --> __future__
+  agentlab_tools_py --> inspect
+  agentlab_tools_py --> json
+  agentlab_tools_py --> re
+  agentlab_tools_py --> dataclasses
+  agentlab_tools_py --> typing
+  agentlab___init___py --> agent
+  agentlab___init___py --> llm
+  agentlab___init___py --> memory
+  agentlab___init___py --> tools
+  agentlab___init___py --> workflow
+  agentlab_llm_py --> __future__
+  agentlab_llm_py --> json
+  agentlab_llm_py --> os
+  agentlab_llm_py --> re
+  agentlab_llm_py --> urllib
+  agentlab_llm_py --> typing
+  agentlab_cli_py --> __future__
+  agentlab_cli_py --> argparse
+  agentlab_cli_py --> importlib
+  agentlab_cli_py --> json
+  agentlab_cli_py --> os
+  agentlab_cli_py --> shutil
+  agentlab_cli_py --> sys
+  agentlab_cli_py --> pathlib
+  agentlab_cli_py --> agent
+  agentlab_cli_py --> builtin_tools
+  agentlab_cli_py --> critic
+  agentlab_cli_py --> llm
+  agentlab_cli_py --> memory
+  agentlab_agent_py --> __future__
+  agentlab_agent_py --> json
+  agentlab_agent_py --> re
+  agentlab_agent_py --> dataclasses
+  agentlab_agent_py --> typing
+  agentlab_agent_py --> llm
+  agentlab_agent_py --> memory
+  agentlab_agent_py --> tools
+  agentlab_workflow_py --> __future__
+  agentlab_workflow_py --> json
+  agentlab_workflow_py --> time
+  agentlab_workflow_py --> dataclasses
+  agentlab_workflow_py --> pathlib
+  agentlab_workflow_py --> typing
+  agentlab_critic_py --> __future__
+  agentlab_critic_py --> json
+  agentlab_critic_py --> re
+  agentlab_critic_py --> dataclasses
+  agentlab_critic_py --> typing
+  agentlab_critic_py --> llm
+  agentlab_builtin_tools_py --> __future__
+  agentlab_builtin_tools_py --> ast
+  agentlab_builtin_tools_py --> operator
+  agentlab_builtin_tools_py --> json
+  agentlab_builtin_tools_py --> time
+  agentlab_builtin_tools_py --> urllib
+  agentlab_builtin_tools_py --> datetime
+  agentlab_builtin_tools_py --> pathlib
+  agentlab_builtin_tools_py --> typing
+  agentlab_builtin_tools_py --> zoneinfo
+  agentlab_builtin_tools_py --> memory
+  agentlab_builtin_tools_py --> tools
+  agentlab___main___py --> sys
+  agentlab___main___py --> cli
+  examples_release_py --> __future__
+  examples_release_py --> re
+  examples_release_py --> typing
+  examples_release_py --> agentlab
+  examples_lead_triage_py --> __future__
+  examples_lead_triage_py --> re
+  examples_lead_triage_py --> typing
+  examples_lead_triage_py --> agentlab
+  scripts_daily_update_py --> __future__
+  scripts_daily_update_py --> datetime
+  scripts_daily_update_py --> json
+  scripts_daily_update_py --> os
+  scripts_daily_update_py --> re
+  scripts_daily_update_py --> subprocess
+  scripts_daily_update_py --> sys
+  scripts_daily_update_py --> pathlib</pre>
+    </div>
+
+</body>
+</html>
