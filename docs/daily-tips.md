@@ -215,3 +215,10 @@ The architecture scan script only commits when the report content changes. Runni
 
 > `python3 scripts/architecture_scan.py .`
 
+
+## 2026-11-03 — Agent & web3-safety tip: Keep commit messages imperative
+
+Write commit messages in the imperative mood: 'Fix bug' not 'Fixed bug'. This matches the convention used across the portfolio repos.
+
+> `git log --oneline -5`
+
