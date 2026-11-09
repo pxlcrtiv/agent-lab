@@ -257,3 +257,10 @@ Write commit messages in the imperative mood: 'Fix bug' not 'Fixed bug'. This ma
 
 > `git log --oneline -5`
 
+
+## 2026-11-09 — Agent & web3-safety tip: Use .daily-pause to skip a run
+
+Touch .daily-pause in the repo root to pause Daily Green for that repo only. Remove the file to resume. Useful when a repo is in active development and you don't want daily commits.
+
+> `ls .daily-pause 2>/dev/null && echo paused || echo active`
+
