@@ -278,3 +278,10 @@ If PR creation or draft-state updates fail, check token scopes with `gh auth sta
 
 > `gh auth status --show-token 2>&1 | head -10`
 
+
+## 2026-11-12 — Agent & web3-safety tip: Architecture scan is idempotent
+
+The architecture scan script only commits when the report content changes. Running it multiple times per day produces no extra commits — safe for CI schedules.
+
+> `python3 scripts/architecture_scan.py .`
+
