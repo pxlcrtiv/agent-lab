@@ -369,3 +369,10 @@ Touch .daily-pause in the repo root to pause Daily Green for that repo only. Rem
 
 > `ls .daily-pause 2>/dev/null && echo paused || echo active`
 
+
+## 2026-11-25 — Agent & web3-safety tip: Verify branch before pushing
+
+Always run `git status` and `git diff --stat` before pushing to a shared branch. This catches uncommitted changes and accidental commits to the wrong branch.
+
+> `git status --short`
+
