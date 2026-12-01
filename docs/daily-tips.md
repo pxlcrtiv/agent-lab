@@ -411,3 +411,10 @@ Always run `git status` and `git diff --stat` before pushing to a shared branch.
 
 > `git status --short`
 
+
+## 2026-12-01 — Agent & web3-safety tip: Check GitHub token scopes
+
+If PR creation or draft-state updates fail, check token scopes with `gh auth status`. The `repo` scope is required for write operations on pull requests.
+
+> `gh auth status --show-token 2>&1 | head -10`
+
