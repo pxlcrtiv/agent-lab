@@ -9,6 +9,8 @@ or:
 from __future__ import annotations
 
 import unittest
+from typing import Union
+from unittest.mock import patch
 
 from agentlab.tools import ToolError, ToolRegistry, tool
 
@@ -36,6 +38,16 @@ def add_items(items: list) -> int:
     if not all(isinstance(i, (int, float)) for i in items):
         raise ValueError("all items must be numbers")
     return sum(items)
+
+
+@tool
+def classify(value: Union[int, str]) -> str:
+    """Label a value.
+
+    Args:
+        value: the value to label.
+    """
+    return "%s:%s" % (type(value).__name__, value)
 
 
 class ToolSchemaTests(unittest.TestCase):
@@ -103,6 +115,41 @@ class ToolCallTests(unittest.TestCase):
     def test_duplicate_name_rejected(self):
         with self.assertRaises(ToolError):
             ToolRegistry(greet, greet)
+
+    def test_dict_argument_passes_through_as_dict(self):
+        # Regression: dict arguments used to be JSON-dumped to a string by
+        # coercion, so calculator(variables={...}) failed inside the tool.
+        from agentlab.builtin_tools import calculator
+
+        reg = ToolRegistry(calculator)
+        out = reg.call("calculator", {"expression": "pi * 2", "variables": {"pi": 3.14}})
+        self.assertTrue(out["ok"], out)
+        self.assertAlmostEqual(out["result"], 6.28)
+
+    def test_dict_argument_accepts_json_string(self):
+        from agentlab.builtin_tools import calculator
+
+        reg = ToolRegistry(calculator)
+        out = reg.call("calculator", {"expression": "pi * 2", "variables": '{"pi": 3.14}'})
+        self.assertTrue(out["ok"], out)
+        self.assertAlmostEqual(out["result"], 6.28)
+
+    def test_multi_union_tries_each_member(self):
+        reg = ToolRegistry(classify)
+        self.assertEqual(reg.call("classify", {"value": "hi"})["result"], "str:hi")
+        self.assertEqual(reg.call("classify", {"value": 3})["result"], "int:3")
+        self.assertFalse(reg.call("classify", {"value": [1]})["ok"])
+        # Schema subset advertises the first union member.
+        self.assertEqual(classify.schema()["parameters"]["properties"]["value"]["type"], "integer")
+
+    def test_signature_is_parsed_once_at_build_not_per_call(self):
+        reg = ToolRegistry(greet)
+        with patch("agentlab.tools.inspect.signature") as sig, \
+                patch("agentlab.tools.inspect.get_annotations") as ann:
+            out = reg.call("greet", {"name": "a", "times": "2"})
+        self.assertTrue(out["ok"], out)
+        sig.assert_not_called()
+        ann.assert_not_called()
 
 
 if __name__ == "__main__":
