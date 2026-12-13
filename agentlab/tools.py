@@ -20,7 +20,9 @@ raises -- the agent feeds that dict straight back to the model.
 
 Annotations are resolved through ``inspect.get_annotations(..., eval_str=True)``
 so ``from __future__ import annotations`` (PEP 563) does not break schema
-derivation.
+derivation. The signature is parsed once, when the tool is built: the parsed
+parameter specs own both the JSON schema and per-call argument coercion, so
+the two can never drift apart and calls never re-read the function.
 """
 
 from __future__ import annotations
@@ -29,45 +31,144 @@ import inspect
 import json
 import re
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Union, get_args, get_origin
+from types import UnionType
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union, get_args, get_origin
 
 __all__ = ["Tool", "ToolRegistry", "tool", "ToolError"]
 
-_TYPE_MAP = {
-    str: {"type": "string"},
-    int: {"type": "integer"},
-    float: {"type": "number"},
-    bool: {"type": "boolean"},
-}
+_TYPE_KINDS = {str: "string", int: "integer", float: "number", bool: "boolean"}
 
 _UNION_NULL = type(None)
+_UNION_ORIGINS = (Union, UnionType)
 
 
-def _json_type(annotation: Any, has_default: bool) -> Dict[str, Any]:
+def _classify(annotation: Any) -> Tuple[str, Any, Tuple[Any, ...], bool]:
+    """Classify one annotation: (kind, item_annotation, union_members, nullable).
+
+    The single annotation walk in this module. Schema derivation and argument
+    coercion both consume this classification (via the parameter specs parsed
+    at tool construction), instead of each re-walking the annotation with
+    divergent semantics.
+    """
+    if annotation is None:  # unannotated parameter: permissive pass-through
+        return ("any", None, (), False)
     origin = get_origin(annotation)
     args = get_args(annotation)
 
-    if origin is Union:
-        non_none = [a for a in args if a is not _UNION_NULL]
-        if non_none and len(non_none) == 1:
-            schema = _json_type(non_none[0], True)
-            schema["nullable"] = True
-            return schema
-        # multi-type union: fall back to the first known member
-        members = [_json_type(a, True) for a in (non_none or [str])]
-        return members[0] if members else {"type": "string"}
+    if origin in _UNION_ORIGINS:
+        non_none = tuple(a for a in args if a is not _UNION_NULL)
+        nullable = len(non_none) != len(args)
+        if len(non_none) == 1:
+            kind, item, _, _ = _classify(non_none[0])
+            return (kind, item, non_none, nullable)
+        return ("union", None, non_none or (str,), nullable)
 
-    if origin in (list, List) or annotation is list:
-        item = _json_type(args[0], True) if args and args[0] is not _UNION_NULL else {"type": "string"}
-        return {"type": "array", "items": item}
+    if origin is list or annotation is list:
+        item = args[0] if args and args[0] is not _UNION_NULL else str
+        return ("array", item, (), False)
 
-    if annotation is dict or origin in (dict, Dict):
-        return {"type": "object"}
+    if annotation is dict or origin is dict:
+        return ("object", None, (), False)
 
-    base = _TYPE_MAP.get(annotation if origin is None else origin)
-    if base is None:
-        base = {"type": "string"}  # be permissive with exotic hints
-    return dict(base)
+    kind = _TYPE_KINDS.get(annotation if origin is None else origin)
+    if kind is None:
+        return ("unknown", None, (), False)  # exotic hint: stay permissive
+    return (kind, None, (), False)
+
+
+def _json_schema(annotation: Any) -> Dict[str, Any]:
+    """JSON schema fragment for one annotation, from its classification."""
+    kind, item, members, nullable = _classify(annotation)
+    if kind == "union":
+        # The schema subset has no union type; advertise the first member.
+        # Coercion still tries every member (see _coerce_value).
+        return _json_schema(members[0])
+    if kind == "array":
+        schema: Dict[str, Any] = {"type": "array", "items": _json_schema(item)}
+    elif kind == "object":
+        schema = {"type": "object"}
+    elif kind in ("string", "integer", "number", "boolean"):
+        schema = {"type": kind}
+    else:  # "any" / "unknown"
+        schema = {"type": "string"}
+    if nullable:
+        schema["nullable"] = True
+    return schema
+
+
+def _coerce_value(annotation: Any, raw: Any, name: str) -> Any:
+    """Coerce one model-supplied value to its annotated parameter type."""
+    kind, item, members, nullable = _classify(annotation)
+
+    if kind == "any":
+        return raw
+
+    if kind == "union":
+        if raw is None and nullable:
+            return None
+        errors = []
+        for member in members:
+            try:
+                return _coerce_value(member, raw, name)
+            except TypeError as exc:
+                errors.append(str(exc))
+        raise TypeError(errors[0] if errors else "%s: unsupported value %r" % (name, raw))
+
+    if nullable and raw is None:
+        return None
+
+    if kind == "array":
+        if not isinstance(raw, list):
+            raise TypeError("%s: expected a list, got %r" % (name, raw))
+        return [_coerce_value(item, item_raw, "%s[]" % name) for item_raw in raw]
+
+    if kind == "object":
+        # Dicts pass through as dicts (JSON-dumping them broke tools like
+        # calculator(variables={...})). A JSON string encoding an object is
+        # accepted too, since models sometimes send arguments that way.
+        if isinstance(raw, dict):
+            return raw
+        if isinstance(raw, str):
+            try:
+                parsed = json.loads(raw)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, dict):
+                return parsed
+        raise TypeError("%s: expected an object, got %r" % (name, raw))
+
+    if kind == "boolean":
+        if isinstance(raw, bool):
+            return raw
+        if raw in ("true", "True", "1"):
+            return True
+        if raw in ("false", "False", "0"):
+            return False
+        raise TypeError("%s: expected a boolean, got %r" % (name, raw))
+
+    if kind == "string":
+        if isinstance(raw, str):
+            return raw
+        raise TypeError("%s: expected a string, got %r" % (name, raw))
+
+    if kind == "integer":
+        if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+            raise TypeError("%s: expected an integer, got %r" % (name, raw))
+        try:
+            return int(raw)
+        except ValueError:
+            raise TypeError("%s: expected an integer, got %r" % (name, raw)) from None
+
+    if kind == "number":
+        try:
+            return float(raw)
+        except (TypeError, ValueError):
+            raise TypeError("%s: expected a number, got %r" % (name, raw)) from None
+
+    # "unknown" annotation: permissive pass-through, structured values as JSON.
+    if isinstance(raw, (dict, list)):
+        return json.dumps(raw)
+    return raw
 
 
 def _docstring_args(doc: str) -> Dict[str, str]:
@@ -92,12 +193,79 @@ def _docstring_args(doc: str) -> Dict[str, str]:
     return out
 
 
+@dataclass(frozen=True)
+class _ParamSpec:
+    """One parsed tool parameter: name, annotation, and default, resolved once."""
+
+    name: str
+    annotation: Any  # None when the parameter is unannotated
+    has_default: bool
+    default: Any = None
+
+
+def _parse_params(fn: Callable) -> Tuple[_ParamSpec, ...]:
+    """Parse a tool function's signature into parameter specs (once, at build)."""
+    sig = inspect.signature(fn)
+    try:
+        annotations = _resolved_annotations(fn)
+    except Exception:
+        annotations = {}  # unresolvable hints: fall back to permissive specs
+    specs = []
+    for pname, param in sig.parameters.items():
+        has_default = param.default is not inspect.Parameter.empty
+        specs.append(
+            _ParamSpec(
+                name=pname,
+                annotation=annotations.get(pname),
+                has_default=has_default,
+                default=param.default if has_default else None,
+            )
+        )
+    return tuple(specs)
+
+
+def _derive_parameters(specs: Tuple[_ParamSpec, ...], fn: Callable) -> Dict[str, Any]:
+    """Build the JSON-schema parameters dict from parsed specs + docstring Args."""
+    arg_docs = _docstring_args(inspect.getdoc(fn) or "")
+    properties: Dict[str, Any] = {}
+    required: List[str] = []
+    for spec in specs:
+        schema = _json_schema(spec.annotation if spec.annotation is not None else str)
+        if spec.has_default and spec.default is not None:
+            schema["default"] = spec.default
+        if spec.name in arg_docs:
+            schema["description"] = arg_docs[spec.name]
+        properties[spec.name] = schema
+        if not spec.has_default:
+            required.append(spec.name)
+    return {"properties": properties, "required": required}
+
+
 @dataclass
 class Tool:
     name: str
     description: str
     fn: Callable
     parameters: Dict[str, Any] = field(default_factory=dict)
+    _specs: Tuple[_ParamSpec, ...] = field(default=(), repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        # The tool owns its parsed interface: specs are built once here and
+        # reused for schema derivation and every call's coercion.
+        if not self._specs:
+            self._specs = _parse_params(self.fn)
+        if not self.parameters:
+            self.parameters = _derive_parameters(self._specs, self.fn)
+
+    def _coerce_arguments(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        coerced: Dict[str, Any] = {}
+        for spec in self._specs:
+            if spec.name not in arguments:
+                if spec.has_default:
+                    coerced[spec.name] = spec.default
+                continue
+            coerced[spec.name] = _coerce_value(spec.annotation, arguments[spec.name], spec.name)
+        return coerced
 
     def schema(self) -> Dict[str, Any]:
         """OpenAI function schema for this tool."""
@@ -125,29 +293,15 @@ def _resolved_annotations(fn: Callable) -> Dict[str, Any]:
 
 
 def tool(fn: Callable) -> Tool:
-    """Decorator: turn a typed function into a Tool with an auto-derived schema."""
-    sig = inspect.signature(fn)
-    annotations = _resolved_annotations(fn)
+    """Decorator: turn a typed function into a Tool with an auto-derived schema.
+
+    The Tool parses the signature once (in ``__post_init__``); this decorator
+    only derives the human-readable description from the docstring.
+    """
     doc = inspect.getdoc(fn) or fn.__name__
-    arg_docs = _docstring_args(doc)
     desc_lines = [ln for ln in doc.splitlines() if not ln.strip().lower().startswith(("args:", "arguments:"))]
     description = " ".join(ln.strip() for ln in desc_lines if ln.strip()).strip() or fn.__name__
-
-    properties: Dict[str, Any] = {}
-    required: List[str] = []
-    for pname, param in sig.parameters.items():
-        has_default = param.default is not inspect.Parameter.empty
-        ann = annotations.get(pname, str)
-        schema = _json_type(ann, has_default)
-        if has_default and param.default is not None:
-            schema["default"] = param.default
-        if pname in arg_docs:
-            schema["description"] = arg_docs[pname]
-        properties[pname] = schema
-        if not has_default:
-            required.append(pname)
-
-    return Tool(name=fn.__name__, description=description, fn=fn, parameters={"properties": properties, "required": required})
+    return Tool(name=fn.__name__, description=description, fn=fn)
 
 
 class ToolRegistry:
@@ -179,7 +333,7 @@ class ToolRegistry:
         """Execute a tool call. Never raises: returns {"ok": bool, ...}."""
         try:
             t = self.get(name)
-            coerced = self._coerce(t, arguments)
+            coerced = t._coerce_arguments(arguments)
             result = t(**coerced)
             return {"ok": True, "tool": name, "result": result}
         except ToolError as exc:  # unknown tool / bad args
@@ -188,74 +342,3 @@ class ToolRegistry:
             return {"ok": False, "tool": name, "error": "invalid arguments: %s" % exc}
         except Exception as exc:  # tool implementation failure
             return {"ok": False, "tool": name, "error": "%s: %s" % (type(exc).__name__, exc)}
-
-    # -- internals -----------------------------------------------------------
-
-    @staticmethod
-    def _coerce(t: Tool, arguments: Dict[str, Any]) -> Dict[str, Any]:
-        sig = inspect.signature(t.fn)
-        annotations = _resolved_annotations(t.fn)
-        coerced: Dict[str, Any] = {}
-        for pname, param in sig.parameters.items():
-            if pname not in arguments:
-                if param.default is not inspect.Parameter.empty:
-                    coerced[pname] = param.default
-                continue
-            raw = arguments[pname]
-            ann = annotations.get(pname)
-            if ann is None:
-                coerced[pname] = raw
-                continue
-            coerced[pname] = _coerce_one(ann, raw, pname)
-        return coerced
-
-
-def _coerce_one(ann: Any, raw: Any, name: str) -> Any:
-    origin = get_origin(ann)
-    args = get_args(ann)
-
-    # Optional[X] / X | None
-    if origin is Union:
-        non_none = [a for a in args if a is not _UNION_NULL]
-        if raw is None:
-            return None
-        if non_none:
-            return _coerce_one(non_none[0], raw, name)
-
-    if origin in (list, List) or ann is list:
-        if not isinstance(raw, list):
-            raise TypeError("%s: expected a list, got %r" % (name, raw))
-        item_t = args[0] if args and args[0] is not _UNION_NULL else str
-        return [_coerce_one(item_t, item, "%s[]" % name) for item in raw]
-
-    if ann is bool:
-        if isinstance(raw, bool):
-            return raw
-        if raw in ("true", "True", "1"):
-            return True
-        if raw in ("false", "False", "0"):
-            return False
-        raise TypeError("%s: expected a boolean, got %r" % (name, raw))
-
-    if ann is str:
-        if isinstance(raw, str):
-            return raw
-        raise TypeError("%s: expected a string, got %r" % (name, raw))
-
-    if ann is int:
-        if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
-            raise TypeError("%s: expected an integer, got %r" % (name, raw))
-        try:
-            return int(raw)
-        except ValueError:
-            raise TypeError("%s: expected an integer, got %r" % (name, raw)) from None
-
-    if ann is float:
-        try:
-            return float(raw)
-        except (TypeError, ValueError):
-            raise TypeError("%s: expected a number, got %r" % (name, raw)) from None
-
-    if isinstance(raw, (dict, list)):
-        return json.dumps(raw)
-    return raw
