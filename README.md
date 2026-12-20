@@ -65,7 +65,7 @@ python3 -m agentlab chat                                # interactive REPL
 python3 -m agentlab workflow examples/lead_triage.py \
     --state role_type=ai-agent-engineer remote=true visa=true
 python3 -m agentlab run "..." --critic                  # score the answer
-python3 -m unittest discover -s tests -v                # 77 tests, no deps
+python3 -m unittest discover -s tests -v                # 81 tests, no deps
 ```
 
 That first command already shows the loop: the agent calls the `clock` tool,
@@ -138,7 +138,7 @@ agentlab/            the framework (stdlib only)
   cli.py             run / chat / workflow / demo commands
   critic.py          self-evaluation: rubric scoring + grounded revision
 examples/            lead_triage.py (job-lead routing), release.py (CI-ish)
-tests/               77 unit tests — unittest, no dependencies
+tests/               81 unit tests — unittest, no dependencies
 demo/                make_demo.sh + render_gif.py rebuild the README GIF
 .github/workflows/   CI: tests + CLI smoke tests on Python 3.10/3.11/3.12
 ```
