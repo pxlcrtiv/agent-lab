@@ -68,11 +68,13 @@ class Critic:
 
     def __init__(
         self,
-        backend: ChatBackend,
+        backend: Optional[ChatBackend],
         rubric: Optional[List[tuple]] = None,
         min_pass: int = 4,
         max_revisions: int = 2,
     ):
+        # ``None`` is tolerated for subclasses that override the scoring
+        # hooks below and never call ``_ask`` (see MockCritic).
         self.backend = backend
         self.rubric = list(rubric or DEFAULT_RUBRIC)
         self.min_pass = min_pass
@@ -81,10 +83,16 @@ class Critic:
     # -- public --------------------------------------------------------------
 
     def run(self, evidence: RunEvidence) -> Critique:
+        """Score ``evidence.answer``, revising up to ``max_revisions`` times.
+
+        This is the only revision loop in the module; subclasses supply
+        scoring and revision through the ``_score_round`` / ``_revise``
+        hooks instead of re-implementing the policy.
+        """
         critique = Critique(task=evidence.task, answer=evidence.answer)
         transcript = evidence.render_tool_transcript()
         for round_no in range(1, self.max_revisions + 2):  # +1 initial score
-            self._score_round(critique, round_no, transcript)
+            self._score_round(critique, evidence, round_no, transcript)
             if critique.passed:
                 break
             critique.revisions.append(
@@ -97,7 +105,7 @@ class Critic:
             )
             if round_no > self.max_revisions:
                 break
-            critique.answer = self._revise(evidence.task, critique.answer, critique.feedback, transcript)
+            critique.answer = self._revise(critique, evidence, transcript)
         return critique
 
     # -- internals -----------------------------------------------------------
@@ -111,7 +119,13 @@ class Critic:
         )
         return str(reply.get("content") or "")
 
-    def _score_round(self, critique: Critique, round_no: int, transcript: str) -> "Critique":
+    def _score_round(self, critique: Critique, evidence: RunEvidence, round_no: int, transcript: str) -> None:
+        """Strategy hook: score ``critique`` once.
+
+        The LLM scorer needs the rubric prompt built from ``transcript``;
+        subclasses may read ``evidence`` and ``round_no`` instead (the
+        contract is fixed by :meth:`run`, which passes all four).
+        """
         user = (
             "TASK:\n%s\n\nANSWER:\n%s\n\nRubric:\n%s"
             "\n\nTOOL TRANSCRIPT (what the agent's tools actually returned):\n%s"
@@ -125,7 +139,7 @@ class Critic:
             critique.overall = 1
             critique.verdict = "revise"
             critique.feedback = "The evaluator could not parse its own output."
-            return critique
+            return
         scores = {k: int(v) for k, v in parsed.get("scores", {}).items() if isinstance(v, (int, float))}
         critique.scores = scores or critique.scores
         critique.overall = int(parsed.get("overall") or min(scores.values()) if scores else 0)
@@ -135,16 +149,16 @@ class Critic:
             and all(v >= self.min_pass for v in scores.values())
         ) else "revise"
         critique.feedback = str(parsed.get("feedback") or "Improve the answer.")
-        return critique
 
-    def _revise(self, task: str, answer: str, feedback: str, transcript: str) -> str:
+    def _revise(self, critique: Critique, evidence: RunEvidence, transcript: str) -> str:
+        """Strategy hook: rewrite ``critique.answer`` once, or return it unchanged."""
         user = (
             "TASK:\n%s\n\nCURRENT ANSWER:\n%s\n\nEVALUATOR FEEDBACK:\n%s\n\n"
             "TOOL TRANSCRIPT:\n%s\n\n"
-            "Write the improved answer." % (task, answer, feedback, transcript)
+            "Write the improved answer." % (evidence.task, critique.answer, critique.feedback, transcript)
         )
         revised = self._ask(REVISE_SYSTEM, user).strip()
-        return revised or answer
+        return revised or critique.answer
 
     @staticmethod
     def _parse_json(raw: str) -> Optional[dict]:
@@ -171,7 +185,9 @@ class Critic:
 class MockCritic(Critic):
     """Deterministic offline critic: rule-based, no LLM.
 
-    Rules (kept simple so tests and the demo are predictable):
+    The revision loop and constructor come from :class:`Critic`; only the
+    two strategy hooks below are overridden, so the cap semantics live in
+    one place. Rules (kept simple so tests and the demo are predictable):
 
     * an answer quoting a tool result ("came back clean" / "=>") is grounded.
     * a non-final run ``stop_reason`` gets a revise verdict on the first score.
@@ -181,33 +197,11 @@ class MockCritic(Critic):
 
     name = "mock-critic"
 
-    def __init__(self, backend: Optional[ChatBackend] = None, rubric=None, min_pass: int = 4, max_revisions: int = 2):
-        # Rule-based scorer: no LLM calls, so a backend is not required.
-        self.backend = backend
-        self.rubric = list(rubric or DEFAULT_RUBRIC)
-        self.min_pass = min_pass
-        self.max_revisions = max_revisions
+    def __init__(self, rubric=None, min_pass: int = 4, max_revisions: int = 2):
+        # Rule-based scorer: no LLM calls, so there is no backend to pass.
+        super().__init__(backend=None, rubric=rubric, min_pass=min_pass, max_revisions=max_revisions)
 
-    def run(self, evidence: RunEvidence) -> Critique:
-        critique = Critique(task=evidence.task, answer=evidence.answer)
-        for round_no in range(1, self.max_revisions + 2):
-            self._mock_score(critique, evidence, round_no)
-            if critique.passed:
-                break
-            critique.revisions.append(
-                {
-                    "round": round_no,
-                    "overall": critique.overall,
-                    "verdict": "revise",
-                    "feedback": critique.feedback,
-                }
-            )
-            if round_no > self.max_revisions:
-                break
-            critique.answer = self._mock_revise(critique, evidence)
-        return critique
-
-    def _mock_revise(self, critique: Critique, evidence: RunEvidence) -> str:
+    def _revise(self, critique: Critique, evidence: RunEvidence, transcript: str) -> str:
         answer = critique.answer
         if evidence.stopped:
             if evidence.exchanges:
@@ -222,7 +216,7 @@ class MockCritic(Critic):
             return answer[:190].rstrip() + " [revised: trimmed to be concise]"
         return answer + " (revised: grounds the answer in the tool result)"
 
-    def _mock_score(self, critique: Critique, evidence: RunEvidence, round_no: int) -> None:
+    def _score_round(self, critique: Critique, evidence: RunEvidence, round_no: int, transcript: str) -> None:
         answer = critique.answer
         grounded = 5 if ("came back clean" in answer or "=>" in answer or "tool" in answer.lower()) else 2
         stopped = round_no == 1 and evidence.stopped
