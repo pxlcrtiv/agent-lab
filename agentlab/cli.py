@@ -88,7 +88,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
     result = agent.run(args.task)
     _print_run(result)
     if args.critic:
-        critic = MockCritic(backend) if backend.name == "mock" else Critic(backend, max_revisions=args.max_revisions)
+        critic = (
+            MockCritic(max_revisions=args.max_revisions)
+            if backend.name == "mock"
+            else Critic(backend, max_revisions=args.max_revisions)
+        )
         critique = critic.run(result.evidence)
         _print_critic(critique)
     return 0
